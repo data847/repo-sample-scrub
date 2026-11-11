@@ -122,24 +122,35 @@ class Tokens:
         self.p4_user = get("P4USER")
         self.p4_secret = get("P4_TICKET", "P4_PASSWORD")
         self.p4_fingerprint = get("P4_FINGERPRINT")
+        # Subversion: a user, a password and whether to accept an unverifiable server certificate
+        self.svn_user = get("SVN_USER")
+        self.svn_secret = get("SVN_PASSWORD")
+        self.svn_trust_cert = get("SVN_TRUST_SERVER_CERT") in ("1", "true", "yes")
 
     def set(self, **fields: str) -> None:
         """Replace credentials held in memory (UI entry). Blank values are ignored,
         so submitting one platform does not wipe the others. Never persisted."""
         for name in ("github", "gitlab", "bitbucket", "bitbucket_email", "p4_port", "p4_user", "p4_secret",
-                     "p4_fingerprint"):
+                     "p4_fingerprint",
+                     "svn_user", "svn_secret"):
             value = (fields.get(name) or "").strip()
             if value:
                 setattr(self, name, value)
+        if "svn_trust_cert" in fields:
+            self.svn_trust_cert = bool(fields["svn_trust_cert"])
 
     def clear(self, platform: Optional[str] = None) -> None:
         """Forget one platform's credentials (bitbucket also drops its email), or all."""
         names = {"github": ["github"], "gitlab": ["gitlab"],
                  "bitbucket": ["bitbucket", "bitbucket_email"],
-                 "p4": ["p4_port", "p4_user", "p4_secret", "p4_fingerprint"]}.get(platform or "") or \
-            ["github", "gitlab", "bitbucket", "bitbucket_email", "p4_port", "p4_user", "p4_secret", "p4_fingerprint"]
+                 "p4": ["p4_port", "p4_user", "p4_secret", "p4_fingerprint"],
+                 "svn": ["svn_user", "svn_secret"]}.get(platform or "") or \
+            ["github", "gitlab", "bitbucket", "bitbucket_email", "p4_port", "p4_user", "p4_secret", "p4_fingerprint",
+             "svn_user", "svn_secret"]
         for n in names:
             setattr(self, n, "")
+        if platform in (None, "", "svn"):
+            self.svn_trust_cert = False
 
     def for_platform(self, platform: str) -> str:
         return {"github": self.github, "gitlab": self.gitlab, "bitbucket": self.bitbucket}[platform]
@@ -152,8 +163,12 @@ class Tokens:
         return {"port": self.p4_port, "user": self.p4_user, "secret": bool(self.p4_secret),
                 "ready": bool(self.p4_port and self.p4_user)}
 
+    def svn_state(self) -> Dict[str, object]:
+        """What the page may learn about Subversion: the user (not the password) and whether one is held."""
+        return {"user": self.svn_user, "secret": bool(self.svn_secret), "trust_cert": self.svn_trust_cert}
+
     def redact(self, text: str) -> str:
-        for t in (self.github, self.gitlab, self.bitbucket, self.p4_secret):
+        for t in (self.github, self.gitlab, self.bitbucket, self.p4_secret, self.svn_secret):
             if t:
                 text = text.replace(t, "***")
         return text

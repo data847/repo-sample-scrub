@@ -26,10 +26,10 @@ pipeline. Works with **GitHub, GitLab and Bitbucket**, from a CLI or a local web
 
 The un-scrubbed intermediate sample is deleted after the run (also on failure).
 
-## Mercurial and Perforce (native samples, no scrub)
+## Mercurial, Perforce and Subversion (native samples, no scrub)
 
-`repo-pii-scrub` only understands git, so these two keep their own format. Same cutoff rule as git:
-the oldest `ceil(N%)` of one branch (Mercurial) or one depot path (Perforce), refused below `--min-commits`.
+`repo-pii-scrub` only understands git, so these three keep their own format. Same cutoff rule as git:
+the oldest `ceil(N%)` of one branch (Mercurial), one depot path (Perforce) or one URL (Subversion), refused below `--min-commits`.
 
 ```bash
 # Mercurial: hg clone -r <cutoff>: only that changeset and its ancestors are copied
@@ -37,6 +37,9 @@ python -m sample_scrub native-hg --local ~/hg/project --pct 5
 
 # Perforce: a fresh local p4d is built by replaying the first N% of changelists (needs p4 and p4d)
 P4_PASSWORD=... python -m sample_scrub native-p4 --p4-port ssl:host:1666 --p4-user alice --path //depot/project
+
+# Subversion: a new local repository from the first N% of the revisions touching the URL (http(s), svn, svn+ssh, file)
+SVN_PASSWORD=... python -m sample_scrub native-svn --svn-url https://svn.example.com/repo/trunk --svn-user alice
 ```
 
 | | Mercurial | Perforce |
@@ -48,6 +51,16 @@ P4_PASSWORD=... python -m sample_scrub native-p4 --p4-port ssl:host:1666 --p4-us
 | Integrity check | `hg verify` | file-by-file digest comparison against the source at the cutoff changelist (`parity` in the manifest) |
 | Not preserved | subrepos, largefiles | original changelist numbers (`changes` maps old -> new), integration history (a branch becomes adds/edits), shelves, jobs, labels, file-type overrides |
 
+**Subversion** in short: the cutoff is the `ceil(N%)`-th of the revisions that touch the URL (history followed through
+copies). `svnrdump dump -r 1:<cutoff>` feeds `svnadmin load` into a fresh repository (new UUID, no link to the source); for a
+sub-folder URL `svndumpfilter` keeps only that folder and its parent folders are recreated in one setup revision
+(`setup_revision` in the manifest). Both trees are exported and compared by digest at the cutoff (`parity`), plus `svnadmin verify`.
+Result: `<slug>_sample.zip` holding `repo/` (serve with `svnserve -r repo`, profile with `codebase-profiler --svn-url`).
+Not preserved: original revision numbers, and a copy whose source is outside the folder fails the run (sample the parent instead).
+The password comes from `SVN_PASSWORD` or the UI (server memory only); `svnrdump` cannot read a password from stdin, so a private
+throwaway config dir caches it for the run and is deleted afterwards. `SVN_TRUST_SERVER_CERT=1` / `--trust-cert` accepts an unverifiable certificate.
+Needs `svn`, `svnadmin`, `svnrdump`, `svndumpfilter`, `svnmucc` (the Docker image installs them). Only `file://` was tested; http(s)/svn:// servers, auth and certificates were not.
+
 Authors, dates and descriptions are kept as they are, so these samples are **not anonymised**.
 
 **In the UI** (`python -m sample_scrub ui`): the **Mercurial** tab scans a path for `.hg` repos; the **Perforce**
@@ -55,7 +68,7 @@ tab takes the server, user and password/ticket (held in server memory only, like
 tokens), lists the depot folders and runs the replay. Selected repos from any tab can go into one job; the
 brand terms and Fast mode apply only to the git ones, and the page says so. Each native result is a
 `<slug>_sample.zip` plus `SAMPLE_MANIFEST.json`, with the sampler's own check as the verdict
-(`verify clean` / `parity ok`) and a "not scrubbed" marker. The server needs `hg`, or `p4` and `p4d`; the
+(`verify clean` / `parity ok`) and a "not scrubbed" marker. The **Subversion** tab takes an optional user/password (memory only), lists a URL's sub-folders and runs the rebuild. The server needs `hg`, `p4` and `p4d`, or the svn tools; the
 setup badges show which are found.
 
 ## Requirements

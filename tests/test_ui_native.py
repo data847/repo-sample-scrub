@@ -19,6 +19,8 @@ from pathlib import Path
 from sample_scrub import config, ui
 from tests.test_native_samplers import HAVE_HG, HAVE_P4, HgSamplerTest, P4Fixture
 
+from tests.test_svn_sampler import HAVE_SVN, SvnSamplerTest  # noqa: E402
+
 
 class UiNativeBase(unittest.TestCase):
     @classmethod
@@ -26,7 +28,8 @@ class UiNativeBase(unittest.TestCase):
         cls.outputs = tempfile.TemporaryDirectory()
         os.environ["SAMPLE_SCRUB_OUTPUTS_DIR"] = cls.outputs.name
         for k in ("GITHUB_TOKEN", "GH_TOKEN", "GITLAB_TOKEN", "BITBUCKET_TOKEN", "P4PORT", "P4USER", "P4_PASSWORD",
-                  "P4_TICKET", "SAMPLE_SCRUB_LOCAL_ROOTS"):
+                  "P4_TICKET", "SAMPLE_SCRUB_LOCAL_ROOTS", "SVN_USER", "SVN_PASSWORD",
+                  "SVN_TRUST_SERVER_CERT"):
             os.environ.pop(k, None)
         cls.mgr = ui.Manager(config.Tokens())
         cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), None)
@@ -192,3 +195,52 @@ class P4UiTest(P4Fixture, UiNativeBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(HAVE_SVN, "svn tools not installed")
+class SvnUiTest(UiNativeBase):
+    @classmethod
+    def setUpClass(cls):
+        cls.start_ui()
+        cls.work = tempfile.TemporaryDirectory()
+        cls.url = SvnSamplerTest().build(Path(cls.work.name), n=22)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.stop_ui()
+        cls.work.cleanup()
+
+    def test_page_has_the_tab(self):
+        html = self.req("/")[1].decode()
+        for needle in ("['svn','Subversion']", 'data-p="svn"', "NATIVE=['hg','p4','svn']"):
+            self.assertIn(needle, html)
+        _, cfg = self.jreq("/api/config")
+        self.assertTrue(cfg["svn"]["cli"])
+
+    def test_list_then_sample_a_folder_and_download_the_zip(self):
+        code, items = self.jreq("/api/list", {"platform": "svn", "owner": self.url})
+        self.assertEqual([i["ref"] for i in items], [f"svn:{self.url}", f"svn:{self.url}/other", f"svn:{self.url}/proj"])
+        ref = f"svn:{self.url}/proj/trunk"
+        code, job = self.jreq("/api/jobs", {"repos": [ref], "pct": 50, "min_commits": 5})
+        self.assertEqual((code, job["native"]), (200, 1))
+        res = self.wait(job["id"])["results"][ref]
+        self.assertTrue(res["ok"], res)
+        self.assertEqual((res["native"], res["commits_sampled"], res["commits_total"]), ("svn", 12, 23))
+        self.assertEqual(res["verdict"], "parity ok · verify clean")
+        base = f"/download/{job['id']}/{res['slug']}/"
+        code, z = self.req(base + res["zip"].split("/")[-1])
+        names = zipfile.ZipFile(io.BytesIO(z)).namelist()
+        self.assertIn("repo/format", names)
+        self.assertFalse((Path(self.outputs.name) / job["id"] / res["slug"] / "sample").exists())
+        self.assertEqual(self.jreq(base + "SAMPLE_MANIFEST.json")[1]["vcs"], "subversion")
+
+    def test_credentials_stay_server_side_and_bad_input_is_refused(self):
+        code, r = self.jreq("/api/credentials", {"svn_user": "bob", "svn_secret": "hunter2", "svn_trust_cert": True})
+        self.assertEqual(r["svn"], {"user": "bob", "secret": True, "trust_cert": True})
+        self.assertNotIn("hunter2", json.dumps(self.jreq("/api/config")[1]))
+        self.assertEqual(self.mgr.tokens.redact("x hunter2 y"), "x *** y")
+        self.jreq("/api/credentials", {"clear": "svn"})
+        self.assertEqual(self.mgr.tokens.svn_state(), {"user": "", "secret": False, "trust_cert": False})
+        code, err = self.jreq("/api/jobs", {"repos": ["svn:https://bob:pw@example.com/x"]})
+        self.assertEqual(code, 400)
+        self.assertNotIn("pw@", err["error"].replace("not in the URL", ""))

@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 from urllib.parse import urlsplit
 
-from . import bridge, config, native, p4_sampler, pipeline
+from . import bridge, config, native, p4_sampler, pipeline, svn_sampler
 
 STATIC = Path(__file__).parent / "static"
 DOWNLOADABLE = {"RESULT.json", "MANIFEST.json", "VERDICT.json", "SAMPLE_MANIFEST.json"}
@@ -93,6 +93,17 @@ def list_p4(tokens: config.Tokens) -> List[dict]:
         raise bridge.BridgeError(str(exc)) from exc
 
 
+def list_svn(url: str, tokens: config.Tokens) -> List[dict]:
+    """Sub-folders of a repository URL (trunk, branches, one folder per project); each is one sample."""
+    try:
+        base = svn_sampler.normalize_url(url)
+        kids = svn_sampler.list_children(native.svn_conn(tokens), base)
+    except svn_sampler.SampleError as exc:
+        raise bridge.BridgeError(str(exc)) from exc
+    return [{"ref": f"svn:{base}", "name": base + " (whole path)", "branch": "svn"}] + \
+        [{"ref": f"svn:{base}/{k}", "name": f"{base}/{k}", "branch": "svn"} for k in kids]
+
+
 class Job:
     def __init__(self, job_id: str, repos: List[str], opts: pipeline.Options) -> None:
         self.id, self.repos, self.opts = job_id, repos, opts
@@ -138,7 +149,7 @@ class Manager:
             failed = 0
             for text in job.repos:
                 try:
-                    if text.startswith(("hg:", "p4:")):
+                    if text.startswith(("hg:", "p4:", "svn:")):
                         vcs, _, target = text.partition(":")
                         if vcs == "hg":
                             target = str(local_repo(target, "hg"))
@@ -156,6 +167,14 @@ class Manager:
                     job.results[text] = {"ok": False, "error": msg}
                     job.add(f"FAILED {text}: {msg}")
             job.status = "failed" if failed == len(job.repos) else ("partial" if failed else "done")
+
+
+def _have(name: str) -> bool:
+    try:
+        svn_sampler.tool(name)
+        return True
+    except svn_sampler.SampleError:
+        return False
 
 
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
@@ -213,6 +232,8 @@ def make_handler(mgr: Manager, port: int):
                     "p4": {**mgr.tokens.p4_state(), "cli": bool(shutil.which("p4")),
                            "server": bool(shutil.which("p4d"))},
                     "hg": bool(shutil.which("hg")),
+                    "svn": {**mgr.tokens.svn_state(),
+                            "cli": all(_have(t) for t in ("svn", "svnadmin", "svnrdump", "svndumpfilter"))},
                     "outputs": str(config.outputs_root()),
                     "local_roots": [str(r) for r in config.local_roots()]})
             if path == "/api/jobs":
@@ -250,6 +271,8 @@ def make_handler(mgr: Manager, port: int):
             try:
                 if self.path == "/api/list" and body.get("platform") == "p4":
                     return self._json(200, list_p4(mgr.tokens))
+                if self.path == "/api/list" and body.get("platform") == "svn":
+                    return self._json(200, list_svn(str(body.get("owner", "")), mgr.tokens))
                 if self.path == "/api/list":
                     platform = body.get("platform", "")
                     repos = bridge.list_repos(platform, str(body.get("owner", "")).strip(),
@@ -263,12 +286,15 @@ def make_handler(mgr: Manager, port: int):
                     return self._json(200, scan_local(str(body.get("path", "")).strip(), vcs))
                 if self.path == "/api/credentials":
                     if body.get("clear"):
-                        mgr.tokens.clear(body["clear"] if body["clear"] in (*bridge.PLATFORMS, "p4") else None)
+                        mgr.tokens.clear(body["clear"] if body["clear"] in (*bridge.PLATFORMS, "p4", "svn") else None)
                     else:
                         mgr.tokens.set(**{k: str(body.get(k) or "") for k in
                                           ("github", "gitlab", "bitbucket", "bitbucket_email",
-                                           "p4_port", "p4_user", "p4_secret", "p4_fingerprint")})
-                    return self._json(200, {"tokens": mgr.tokens.available(), "p4": mgr.tokens.p4_state(),
+                                           "p4_port", "p4_user", "p4_secret", "p4_fingerprint",
+                                           "svn_user", "svn_secret")})
+                        if "svn_trust_cert" in body:
+                            mgr.tokens.set(svn_trust_cert=bool(body["svn_trust_cert"]))
+                    return self._json(200, {"tokens": mgr.tokens.available(), "p4": mgr.tokens.p4_state(), "svn": mgr.tokens.svn_state(),
                                             "bitbucket_email": bool(mgr.tokens.bitbucket_email)})
                 if self.path == "/api/jobs":
                     repos = [str(r) for r in body.get("repos", []) if str(r).strip()]
@@ -281,6 +307,13 @@ def make_handler(mgr: Manager, port: int):
                             local_repo(r[3:], "hg")
                             if not shutil.which("hg"):
                                 raise bridge.BridgeError("`hg` is not installed on the server")
+                        elif r.startswith("svn:"):
+                            try:
+                                svn_sampler.normalize_url(r[4:])
+                                for t in ("svn", "svnadmin", "svnrdump", "svndumpfilter"):
+                                    svn_sampler.tool(t)
+                            except svn_sampler.SampleError as exc:
+                                raise bridge.BridgeError(str(exc)) from exc
                         elif r.startswith("p4:"):
                             if not r[3:].startswith("//"):
                                 raise bridge.BridgeError(f"not a depot path (must start with //): {r[3:]}")

@@ -65,6 +65,15 @@ def build_parser() -> argparse.ArgumentParser:
     p4p.add_argument("--fingerprint", default=os.environ.get("P4_FINGERPRINT", ""),
                      help="SSL fingerprint to trust (never accepted automatically)")
 
+    svp = sub.add_parser("native-svn", help="Subversion: rebuild a repository URL as a local repository of its first N%% of revisions (stays svn, no scrub)")
+    svp.add_argument("--svn-url", required=True, help="repository or sub-folder URL, e.g. https://svn.example.com/repo/trunk or file:///srv/svn/repo/trunk")
+    svp.add_argument("--svn-user", default=os.environ.get("SVN_USER", ""))
+    svp.add_argument("--trust-cert", action="store_true", default=os.environ.get("SVN_TRUST_SERVER_CERT", "") in ("1", "true", "yes"),
+                     help="accept an unverifiable server certificate (only after verifying the server yourself)")
+    svp.add_argument("--pct", type=float, default=5.0)
+    svp.add_argument("--min-commits", type=int, default=20)
+    svp.add_argument("--out", help="output folder (default: outputs/<job>/<name>/sample; the repository is <out>/repo)")
+
     ui = sub.add_parser("ui", help="start the local web UI")
     ui.add_argument("--port", type=int, default=8795)
     ui.add_argument("--bind", default="127.0.0.1",
@@ -80,7 +89,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         from . import ui
         return ui.serve(a.port, a.tokens_file, a.bind)
 
-    if a.cmd in ("native-hg", "native-p4"):
+    if a.cmd in ("native-hg", "native-p4", "native-svn"):
         return _native(a)
 
     tokens = config.Tokens(a.tokens_file)
@@ -113,16 +122,21 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 
 def _native(a) -> int:
-    """Mercurial / Perforce samples: native format, no scrub (repo-pii-scrub is git-only)."""
+    """Mercurial / Perforce / Subversion samples: native format, no scrub (repo-pii-scrub is git-only)."""
     import json
     log = lambda m: print(f"[{time.strftime('%H:%M:%S')}] {m}", flush=True)  # noqa: E731
-    from . import hg_sampler, p4_sampler
+    from . import hg_sampler, p4_sampler, svn_sampler
     job = time.strftime("job-%Y%m%d-%H%M%S")
     try:
         if a.cmd == "native-hg":
             name = Path(a.local).resolve().name
             out = Path(a.out) if a.out else config.outputs_root() / job / name / "sample"
             m = hg_sampler.sample(Path(a.local), out, a.pct, a.branch, a.min_commits, log)
+        elif a.cmd == "native-svn":
+            # the password comes from the environment only, never an argument
+            conn = svn_sampler.Conn(a.svn_user, os.environ.get("SVN_PASSWORD", ""), a.trust_cert)
+            out = Path(a.out) if a.out else config.outputs_root() / job / svn_sampler.slug_for(a.svn_url) / "sample"
+            m = svn_sampler.sample(conn, a.svn_url, out, a.pct, a.min_commits, log)
         else:
             if not a.p4_user:
                 print("error: --p4-user (or P4USER) is required", file=sys.stderr)
@@ -133,7 +147,7 @@ def _native(a) -> int:
             name = p4.slug_for(a.path).replace("/", "__")
             out = Path(a.out) if a.out else config.outputs_root() / job / name / "sample"
             m = p4_sampler.sample(conn, a.path, out, a.pct, a.min_commits, log, a.fingerprint)
-    except (hg_sampler.SampleError, p4_sampler.SampleError) as exc:
+    except (hg_sampler.SampleError, p4_sampler.SampleError, svn_sampler.SampleError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     summary = {k: m[k] for k in ("vcs", "total_commits", "reachable_commits_in_sample", "cutoff_commit_sha")}

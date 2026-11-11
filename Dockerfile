@@ -38,8 +38,8 @@ RUN pip install -r /tmp/profiler-requirements.txt \
 COPY --from=profiler-src / /opt/codebase-profiler
 COPY --from=scrub-src    / /opt/repo-pii-scrub
 
-# the package gate shells out to zip
-RUN apt-get update && apt-get install -y --no-install-recommends zip unzip \
+# the package gate shells out to zip; the Subversion sampler needs svn, svnrdump, svndumpfilter, svnadmin, svnmucc
+RUN apt-get update && apt-get install -y --no-install-recommends zip unzip subversion subversion-tools \
  && rm -rf /var/lib/apt/lists/*
 
 COPY sample_scrub /app/sample_scrub
