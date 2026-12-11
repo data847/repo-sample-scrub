@@ -145,7 +145,7 @@ def list_children(conn: Conn, url: str) -> List[str]:
 
 def revisions(conn: Conn, url: str) -> List[int]:
     """Every revision that touches ``url``, oldest first (history followed through copies)."""
-    out = run(conn, "svn", "log", "--xml", "-q", "-r", "1:HEAD", f"{url}@", timeout=1800).stdout
+    out = run(conn, "svn", "log", "--xml", "-q", "-r", "1:HEAD", f"{url}@", timeout=3600).stdout
     return sorted(int(e.get("revision", "0")) for e in ET.fromstring(out.decode("utf-8", "replace")).iter("logentry"))
 
 

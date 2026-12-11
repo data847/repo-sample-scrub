@@ -20,7 +20,7 @@ class SampleError(RuntimeError):
     pass
 
 
-def git(args, cwd: Path, check: bool = True, timeout: int = 900) -> subprocess.CompletedProcess:
+def git(args, cwd: Path, check: bool = True, timeout: int = 3600) -> subprocess.CompletedProcess:
     r = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, timeout=timeout)
     if check and r.returncode != 0:
         raise SampleError(f"git {' '.join(args)} failed ({r.returncode}): {r.stderr.strip()}")

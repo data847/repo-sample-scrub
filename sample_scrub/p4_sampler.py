@@ -85,7 +85,7 @@ def _file_lists(p4, conn, changes, prefix: str) -> dict:
     out: dict = {}
     for i in range(0, len(changes), 40):
         batch = changes[i:i + 40]
-        text = p4.run_p4_text(conn, "describe", "-s", *[str(c["change"]) for c in batch], timeout=900, check=False)
+        text = p4.run_p4_text(conn, "describe", "-s", *[str(c["change"]) for c in batch], timeout=3600, check=False)
         for block in _BLOCK.split(text):
             m = re.match(r"Change (\d+) by ", block)
             if not m:

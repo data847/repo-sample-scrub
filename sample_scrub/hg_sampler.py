@@ -31,7 +31,7 @@ class SampleError(RuntimeError):
     pass
 
 
-def hg(args, repo: Optional[Path] = None, check: bool = True, timeout: int = 1800) -> subprocess.CompletedProcess:
+def hg(args, repo: Optional[Path] = None, check: bool = True, timeout: int = 3600) -> subprocess.CompletedProcess:
     cmd = ["hg", *_TRUST, *(["-R", str(repo)] if repo else []), *args]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout,
